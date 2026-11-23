@@ -31,6 +31,14 @@
   select, input, textarea { width:100%; margin-top:4px; padding:9px; border:1px solid var(--line); border-radius:6px;
     font:inherit; font-size:16px; font-weight:normal; background:#fff; color:var(--txt); }
   textarea { min-height:64px; resize:vertical; }
+  /* searchable dropdown */
+  .cb { position:relative; }
+  .cb input { padding-right:28px; background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%236b7684'/%3E%3C/svg%3E") no-repeat right 10px center; }
+  .cb-list { position:absolute; left:0; right:0; top:100%; z-index:6; margin-top:2px; max-height:240px; overflow-y:auto;
+    -webkit-overflow-scrolling:touch; background:#fff; border:1px solid var(--line); border-radius:6px; box-shadow:0 4px 14px rgba(0,0,0,.14); }
+  .cb-list div { padding:10px; cursor:pointer; font-weight:normal; color:var(--txt); font-size:15px; border-bottom:1px solid #f0f2f5; }
+  .cb-list div.act { background:#e3ebf5; }
+  .cb-list div.none { color:var(--mut); cursor:default; }
   .seg { display:flex; margin-top:4px; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
   .seg button { flex:1; border:0; padding:9px; background:#fff; cursor:pointer; font:inherit; color:var(--txt); }
   .seg button + button { border-left:1px solid var(--line); }
@@ -72,7 +80,7 @@
 <main>
   <div class="card">
     <div class="row">
-      <label class="fld">Name<select id="name"><option value="">Loading…</option></select></label>
+      <label class="fld">Name<input id="name" placeholder="Loading…"></label>
       <label class="fld">Date<input type="date" id="date"></label>
     </div>
     <div id="pinBox" class="pin hidden">
@@ -125,10 +133,13 @@ const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Satur
 const URLQ = new URLSearchParams(location.search);
 let lists = { entities: [], types: [] }, lines = [], last = null, dirty = false, seq = 0, busy = false, TIMES = [];
 let user = null, hiddenAt = 0;                        // user = { name, pin } once the PIN is accepted
+let nameCb = null;                                    // searchable Name box
 
 const hm = h => { const m = Math.round((Number(h) || 0) * 60); return Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'); };
 const dmy = ymd => ymd.split('-').reverse().join('-');
 const blank = () => ({ entity: '', type: '', desc: '', hrs: '', status: '' });
+const opts = arr => arr.map(x => ({ v: x, t: x }));
+const curName = () => (nameCb ? nameCb.value : '');
 const store = {
   get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
@@ -160,6 +171,81 @@ function showDay(extra) {
   $('day').textContent = v ? DAYS[new Date(v + 'T12:00:00').getDay()] + ', ' + dmy(v) + (extra || '') : (extra || '');
 }
 
+/* ---------- searchable dropdown ----------
+ * Turns an <input> into a type-to-search list. items = [{v: value, t: text}].
+ * Starts-with matches first, then word-starts ("ros" → "K. Roshan"), then anywhere.
+ * Only a value from the list can be chosen; anything else reverts on leaving the box. */
+function combo(input, items, val, onPick) {
+  const wrap = document.createElement('div'); wrap.className = 'cb';
+  input.parentNode.insertBefore(wrap, input); wrap.appendChild(input);
+  const list = document.createElement('div'); list.className = 'cb-list hidden'; wrap.appendChild(list);
+  input.type = 'text'; input.autocomplete = 'off'; input.spellcheck = false;
+  input.setAttribute('autocapitalize', 'off'); input.setAttribute('autocorrect', 'off');
+  const MAXSHOW = 100;
+  let cur = '', hits = [], act = -1;
+  const label = v => { const x = items.find(i => i.v === v); return x ? x.t : ''; };
+  const close = () => list.classList.add('hidden');
+
+  function draw(all) {
+    const q = all ? '' : input.value.trim().toLowerCase();
+    hits = !q ? items : items.map(i => {
+      const t = i.t.toLowerCase(), p = t.indexOf(q);
+      if (p < 0) return null;
+      const r = p === 0 ? 0 : new RegExp('[^a-z0-9]' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(t) ? 1 : 2;
+      return { i, r, p };
+    }).filter(Boolean).sort((a, b) => a.r - b.r || a.p - b.p).map(x => x.i);
+    hits = hits.slice(0, MAXSHOW);
+    act = hits.length ? Math.max(0, all ? hits.findIndex(h => h.v === cur) : 0) : -1;
+    list.innerHTML = '';
+    if (!hits.length) list.innerHTML = '<div class="none">No match</div>';
+    hits.forEach((h, k) => {
+      const d = document.createElement('div'); d.textContent = h.t;
+      if (k === act) d.className = 'act';
+      d.onmousedown = e => { e.preventDefault(); pick(h); };
+      list.appendChild(d);
+    });
+    list.classList.remove('hidden');
+    if (act >= 0) list.children[act].scrollIntoView({ block: 'nearest' });
+  }
+  function pick(h) {
+    cur = h.v; input.value = h.t; close(); input.classList.remove('miss');
+    onPick(cur);
+  }
+  function move(step) {
+    if (!hits.length) return;
+    act = (act + step + hits.length) % hits.length;
+    [...list.children].forEach((d, k) => d.classList.toggle('act', k === act));
+    list.children[act].scrollIntoView({ block: 'nearest' });
+  }
+
+  input.addEventListener('focus', () => { draw(true); setTimeout(() => input.select(), 0); });
+  input.addEventListener('input', () => draw(false));
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (list.classList.contains('hidden')) draw(true); else move(e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'Enter') {
+      e.preventDefault(); if (act >= 0 && hits[act]) pick(hits[act]);
+    } else if (e.key === 'Escape') { input.value = label(cur); close(); }
+  });
+  input.addEventListener('blur', () => {
+    const q = input.value.trim().toLowerCase();
+    close();
+    if (!q) { if (cur !== '') { cur = ''; onPick(''); } return; }
+    const ex = items.find(i => i.t.toLowerCase() === q);
+    if (ex) { if (ex.v !== cur) pick(ex); else input.value = ex.t; }
+    else input.value = label(cur);
+  });
+
+  const api = {
+    get value() { return cur; },
+    set: v => { cur = items.some(i => i.v === v) ? v : ''; input.value = label(cur); },
+    setItems: arr => { items = arr; api.set(cur); }
+  };
+  api.set(val);
+  return api;
+}
+
 /* ---------- PIN ---------- */
 function needPin(text) {
   user = null; $('work').classList.add('hidden'); hidePush(); notifBtn();
@@ -184,7 +270,7 @@ async function unlock(name, pin, silent) {
 }
 
 $('unlock').onclick = () => {
-  const name = $('name').value, pin = $('pin').value.trim();
+  const name = curName(), pin = $('pin').value.trim();
   if (!name) return toast('Select your name.', true);
   if (!pin) return toast('Enter your PIN.', true);
   unlock(name, pin, false);
@@ -193,16 +279,10 @@ $('pin').addEventListener('keydown', e => { if (e.key === 'Enter') $('unlock').c
 $('out').onclick = () => {
   store.del('wl_user'); user = null; $('out').classList.add('hidden');
   $('work').classList.add('hidden'); $('pinBox').classList.add('hidden'); hidePush(); notifBtn();
-  $('name').value = ''; dirty = false; lines = [blank()]; showDay();
+  if (nameCb) nameCb.set(''); dirty = false; lines = [blank()]; showDay();
 };
 
 /* ---------- form ---------- */
-function fill(sel, arr, val, ph) {
-  sel.add(new Option(ph, ''));
-  arr.forEach(x => sel.add(new Option(x, x)));
-  sel.value = val;
-}
-
 function render() {
   const box = $('lines'); box.innerHTML = '';
   lines.forEach((l, i) => {
@@ -211,24 +291,21 @@ function render() {
     if (l.hrs !== '' && !TIMES.includes(Number(l.hrs))) l.hrs = '';
     const c = document.createElement('div'); c.className = 'card line';
     c.innerHTML = `<h3>Line ${i + 1}</h3>${lines.length > 1 ? '<button class="rm" type="button">✕ Remove</button>' : ''}
-      <div class="row"><label class="fld">Entity<select data-k="entity"></select></label>
-        <label class="fld">Type of Work<select data-k="type"></select></label></div>
+      <div class="row"><label class="fld">Entity<input data-k="entity" placeholder="Type to search entity"></label>
+        <label class="fld">Type of Work<input data-k="type" placeholder="Type to search type of work"></label></div>
       <label class="fld mt">Description of the Work<textarea data-k="desc" maxlength="2000" placeholder="What did you work on?"></textarea></label>
-      <div class="row mt"><label class="fld">Time (Hrs)<select data-k="hrs"></select></label>
+      <div class="row mt"><label class="fld">Time (Hrs)<input data-k="hrs" inputmode="decimal" placeholder="e.g. 1:30"></label>
         <div class="fld">Status<div class="seg"><button type="button" data-s="Completed">Completed</button><button type="button" data-s="WIP">WIP</button></div></div></div>`;
-    fill(c.querySelector('[data-k=entity]'), lists.entities, l.entity, 'Select entity');
-    fill(c.querySelector('[data-k=type]'), lists.types, l.type, 'Select type of work');
-    const hs = c.querySelector('[data-k=hrs]');
-    hs.add(new Option('Select time', ''));
-    TIMES.forEach(t => hs.add(new Option(hm(t), String(t))));
-    hs.value = l.hrs === '' ? '' : String(Number(l.hrs));
-    c.querySelector('textarea').value = l.desc;
 
-    c.querySelectorAll('[data-k]').forEach(el => {
-      el.addEventListener(el.tagName === 'TEXTAREA' ? 'input' : 'change', () => {
-        l[el.dataset.k] = el.value; dirty = true; el.classList.remove('miss'); total();
-      });
-    });
+    const pickTo = k => v => { l[k] = v; dirty = true; total(); };
+    combo(c.querySelector('[data-k=entity]'), opts(lists.entities), l.entity, pickTo('entity'));
+    combo(c.querySelector('[data-k=type]'), opts(lists.types), l.type, pickTo('type'));
+    combo(c.querySelector('[data-k=hrs]'), TIMES.map(t => ({ v: String(t), t: hm(t) })),
+      l.hrs === '' ? '' : String(Number(l.hrs)), pickTo('hrs'));
+
+    const ta = c.querySelector('textarea');
+    ta.value = l.desc;
+    ta.addEventListener('input', () => { l.desc = ta.value; dirty = true; ta.classList.remove('miss'); });
     c.querySelectorAll('[data-s]').forEach(b => {
       b.classList.toggle('on', l.status === b.dataset.s);
       b.onclick = () => {
@@ -287,13 +364,13 @@ function load() {
   }).catch(e => { if (my !== seq) return; if (e.code === 'pin') { store.del('wl_user'); needPin(e.message); } else { showDay(); toast(e.message, true); } });
 }
 
-$('name').onchange = () => {
-  const name = $('name').value; dirty = false; lines = [blank()];
+function onName(name) {
+  dirty = false; lines = [blank()];
   const saved = store.get('wl_user');
   if (!name) { user = null; $('work').classList.add('hidden'); $('pinBox').classList.add('hidden'); notifBtn(); return showDay(); }
   if (saved && saved.name === name) return unlock(name, saved.pin, true);
   needPin();
-};
+}
 $('date').onchange = load;
 $('add').onclick = () => { lines.push(blank()); dirty = true; render(); };
 $('copy').onclick = copyLast;
@@ -328,16 +405,16 @@ async function start() {
   try {
     const init = await api('init');
     TIMES = []; for (let m = 15; m <= init.maxHrs * 60; m += 15) TIMES.push(m / 60);
-    const sel = $('name'), keep = sel.value; sel.innerHTML = '';
-    sel.add(new Option('Select your name', ''));
-    init.names.forEach(n => sel.add(new Option(n, n)));
+    const keep = curName();
+    if (!nameCb) { $('name').placeholder = 'Type to search your name'; nameCb = combo($('name'), opts(init.names), '', onName); }
+    else nameCb.setItems(opts(init.names));
     const d = $('date'), qd = URLQ.get('date') || '';
     d.min = init.minDate; d.max = init.today;
     d.value = qd && qd >= init.minDate && qd <= init.today ? qd : (d.value && d.value >= init.minDate && d.value <= init.today ? d.value : init.today);
     const saved = store.get('wl_user');
     const want = (URLQ.get('name') || keep || (saved && saved.name) || '').toLowerCase();
     const hit = init.names.find(n => n.toLowerCase() === want) || '';
-    sel.value = hit; lines = [blank()]; render();
+    nameCb.set(hit); lines = [blank()]; render();
     if (!hit) { showDay(); return; }
     if (user && user.name === hit) { load(); checkPush(); return; }
     if (saved && saved.name === hit) return unlock(hit, saved.pin, true);
