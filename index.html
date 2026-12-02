@@ -140,6 +140,7 @@ const dmy = ymd => ymd.split('-').reverse().join('-');
 const blank = () => ({ entity: '', type: '', desc: '', hrs: '', status: '' });
 const opts = arr => arr.map(x => ({ v: x, t: x }));
 const curName = () => (nameCb ? nameCb.value : '');
+const isLeave = e => /leave/i.test(String(e || ''));  // Leave entity: other fields optional
 const store = {
   get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
@@ -297,7 +298,10 @@ function render() {
       <div class="row mt"><label class="fld">Time (Hrs)<input data-k="hrs" inputmode="decimal" placeholder="e.g. 1:30"></label>
         <div class="fld">Status<div class="seg"><button type="button" data-s="Completed">Completed</button><button type="button" data-s="WIP">WIP</button></div></div></div>`;
 
-    const pickTo = k => v => { l[k] = v; dirty = true; total(); };
+    const pickTo = k => v => {
+      l[k] = v; dirty = true; total();
+      if (k === 'entity' && isLeave(v)) c.querySelectorAll('.miss').forEach(x => x.classList.remove('miss'));
+    };
     combo(c.querySelector('[data-k=entity]'), opts(lists.entities), l.entity, pickTo('entity'));
     combo(c.querySelector('[data-k=type]'), opts(lists.types), l.type, pickTo('type'));
     combo(c.querySelector('[data-k=hrs]'), TIMES.map(t => ({ v: String(t), t: hm(t) })),
@@ -381,16 +385,16 @@ $('save').onclick = () => {
   if (!date) return toast('Pick a date.', true);
   let bad = 0;
   document.querySelectorAll('.line').forEach((c, i) => {
-    const l = lines[i];
-    ['entity', 'type', 'desc', 'hrs'].forEach(k => {
+    const l = lines[i], leave = isLeave(l.entity);
+    (leave ? ['entity'] : ['entity', 'type', 'desc', 'hrs']).forEach(k => {
       if (!String(l[k]).trim()) { c.querySelector('[data-k=' + k + ']').classList.add('miss'); bad++; }
     });
-    if (!l.status) { c.querySelector('.seg').classList.add('miss'); bad++; }
+    if (!leave && !l.status) { c.querySelector('.seg').classList.add('miss'); bad++; }
   });
   if (bad) return toast('Fill all the highlighted fields.', true);
 
   busy = true; $('save').disabled = true; $('save').textContent = 'Saving…';
-  api('submit', Object.assign(auth(), { date: date, lines: lines.map(l => Object.assign({}, l, { hrs: Number(l.hrs) })) }))
+  api('submit', Object.assign(auth(), { date: date, lines: lines.map(l => Object.assign({}, l, { hrs: Number(l.hrs) || 0 })) }))
     .then(r => {
       toast('Saved ' + r.saved + ' line(s). Total for ' + dmy(date) + ': ' + hm(r.dayHrs) + ' hrs.');
       dirty = false; lines = [blank()]; render(); load();
